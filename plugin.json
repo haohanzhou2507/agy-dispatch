@@ -1,0 +1,12 @@
+{
+  "name": "agy-dispatch",
+  "displayName": "AGY Dispatch (Gemini × Codex × Claude)",
+  "version": "1.0.0",
+  "description": "Autonomous risk-based task dispatch across Antigravity Gemini, local OpenAI Codex, and Antigravity Claude.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "对比分析以下决策方案的利弊与风险",
+    "起草一份方案初稿，交叉核验逻辑漏洞与表达质量",
+    "审查当前实现中的边界条件、并发风险与优化空间"
+  ]
+}

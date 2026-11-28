@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "codex": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "exec /usr/bin/python3 \"$HOME/Projects/agy-dispatch/scripts/mcp_codex.py\""
+      ]
+    }
+  }
+}
