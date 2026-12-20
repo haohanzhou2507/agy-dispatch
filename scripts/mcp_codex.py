@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Minimalist, zero-dependency Stdio MCP server exposing local OpenAI Codex
-as two guardrail-enforced tools: `codex_review` (read-only) and `codex_implement` (scoped write)."""
+"""Minimalist, zero-dependency Stdio MCP server exposing local OpenAI Codex as a single `codex` tool."""
 
 import json
 import os
@@ -11,7 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 CODEX_CANDIDATES = [
     os.environ.get("CODEX_BIN", ""),
@@ -62,101 +61,18 @@ def parse_jsonl(stdout_text: str) -> Tuple[Optional[str], str, List[str]]:
     return session_id, "\n\n".join(m for m in messages if m), reasoning[-5:]
 
 
-def git_status_files(work_dir: str) -> Optional[Set[str]]:
-    """Return set of modified/untracked repo-relative paths, or None if not a git repo."""
-    try:
-        res = subprocess.run(
-            ["git", "status", "--porcelain", "-uall"],
-            cwd=work_dir, capture_output=True, text=True, timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if res.returncode != 0:
-        return None
-    files: Set[str] = set()
-    for line in res.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        path_part = line[3:].strip()
-        if " -> " in path_part:
-            path_part = path_part.split(" -> ", 1)[1].strip()
-        path_part = path_part.strip('"')
-        if path_part:
-            files.add(path_part)
-    return files
-
-
-def git_diff_stat(work_dir: str) -> str:
-    try:
-        res = subprocess.run(
-            ["git", "diff", "--stat"],
-            cwd=work_dir, capture_output=True, text=True, timeout=5,
-        )
-        return res.stdout.strip() if res.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def normalize_rel(p: str) -> str:
-    norm = os.path.normpath(p.strip().lstrip("./"))
-    return "" if norm == "." else norm
-
-
-def is_in_scope(rel_path: str, scope_files: List[str]) -> bool:
-    rp = normalize_rel(rel_path)
-    for raw_scope in scope_files:
-        sp = normalize_rel(raw_scope)
-        if not sp:
-            return True
-        if rp == sp or rp.startswith(sp.rstrip("/") + "/"):
-            return True
-    return False
-
-
-def build_review_prompt(args: Dict[str, Any]) -> str:
-    parts = [f"Objective:\n{args['objective'].strip()}"]
-    targets = [str(p).strip() for p in (args.get("target_paths") or []) if str(p).strip()]
-    if targets:
-        parts.append("Target files/paths:\n" + "\n".join(f"- {p}" for p in targets))
-    if args.get("invariants"):
-        parts.append(f"Invariants / Constraints:\n{str(args['invariants']).strip()}")
-    parts.append(
-        "Output requirements:\n"
-        "- Operate read-only; cite concrete evidence (file:line, counterexample, or trigger).\n"
-        "- Classify findings by severity (P0 / P1 / P2). If no real issues exist, reply 'No P0/P1 found'.\n"
-        "- If proposing a code fix, provide a minimal Unified Diff or exact patch description."
-    )
-    return "\n\n".join(parts)
-
-
-def build_implement_prompt(args: Dict[str, Any], scope_files: List[str]) -> str:
-    parts = [
-        f"Objective:\n{args['objective'].strip()}",
-        "Allowed scope (ONLY modify or create files within these paths):\n"
-        + "\n".join(f"- {p}" for p in scope_files),
-        f"Acceptance criteria:\n{args['acceptance_criteria'].strip()}",
-    ]
-    if args.get("invariants"):
-        parts.append(f"Invariants / Do NOT break:\n{str(args['invariants']).strip()}")
-    parts.append(
-        "Execution rules:\n"
-        "- Keep changes minimal and strictly inside Allowed scope.\n"
-        "- Run relevant local checks/tests if available, then return a concise summary of changes and verification results."
-    )
-    return "\n\n".join(parts)
-
-
-def exec_codex(
-    prompt: str,
-    work_dir: str,
-    sandbox: str,
-    effort: str = "medium",
-    session_id: Optional[str] = None,
-    model: Optional[str] = None,
-    timeout_sec: int = 160,
-) -> Dict[str, Any]:
+def run_codex(args: Dict[str, Any]) -> Dict[str, Any]:
     codex_bin = find_codex()
-    timeout_sec = min(int(timeout_sec), 165)
+    prompt = str(args["prompt"]).strip()
+    session_id = args.get("session_id")
+    sandbox = args.get("sandbox", "read-only")
+    effort = args.get("effort", "medium")
+    work_dir = os.path.realpath(os.path.expanduser(args["cwd"]) if args.get("cwd") else tempfile.gettempdir())
+    if not os.path.isdir(work_dir):
+        return {"ok": False, "error": f"cwd does not exist: {work_dir}"}
+
+    # Guard at 165s so we always return cleanly before Antigravity's 180s MCP deadline
+    timeout_sec = min(int(args.get("timeout_sec", 160)), 165)
 
     with tempfile.TemporaryDirectory(prefix="mcp_codex_") as tmp:
         out_file = os.path.join(tmp, "last_msg.txt")
@@ -172,8 +88,8 @@ def exec_codex(
             else:
                 cmd.extend(["-s", "read-only", "--skip-git-repo-check"])
 
-        if model:
-            cmd.extend(["-m", str(model)])
+        if args.get("model"):
+            cmd.extend(["-m", str(args["model"])])
         if effort in ("low", "medium", "high"):
             cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
         cmd.extend(["--json", "-o", out_file])
@@ -207,134 +123,30 @@ def exec_codex(
         return res
 
 
-def handle_review(args: Dict[str, Any]) -> Dict[str, Any]:
-    objective = str(args.get("objective") or "").strip()
-    if not objective:
-        return {"ok": False, "error": "`objective` is required and cannot be empty."}
-    work_dir = os.path.realpath(os.path.expanduser(args["cwd"]) if args.get("cwd") else tempfile.gettempdir())
-    if not os.path.isdir(work_dir):
-        return {"ok": False, "error": f"cwd does not exist: {work_dir}"}
-    prompt = build_review_prompt(args)
-    return exec_codex(
-        prompt=prompt,
-        work_dir=work_dir,
-        sandbox="read-only",
-        effort=str(args.get("effort") or "medium"),
-        session_id=args.get("session_id"),
-        model=args.get("model"),
-        timeout_sec=int(args.get("timeout_sec") or 160),
-    )
-
-
-def handle_implement(args: Dict[str, Any]) -> Dict[str, Any]:
-    objective = str(args.get("objective") or "").strip()
-    acceptance = str(args.get("acceptance_criteria") or "").strip()
-    raw_cwd = str(args.get("cwd") or "").strip()
-    scope_files = [str(p).strip() for p in (args.get("scope_files") or []) if str(p).strip()]
-
-    if not objective:
-        return {"ok": False, "error": "`objective` is required."}
-    if not raw_cwd:
-        return {"ok": False, "error": "`cwd` is required for `codex_implement`."}
-    work_dir = os.path.realpath(os.path.expanduser(raw_cwd))
-    if not os.path.isdir(work_dir):
-        return {"ok": False, "error": f"cwd does not exist: {work_dir}"}
-    if not scope_files:
-        return {"ok": False, "error": "`scope_files` must be a non-empty list of allowed file/directory paths."}
-    if not acceptance:
-        return {"ok": False, "error": "`acceptance_criteria` is required so changes can be verified."}
-
-    sandbox = str(args.get("sandbox") or "workspace-write")
-    if sandbox not in ("workspace-write", "worktree"):
-        return {"ok": False, "error": "`sandbox` must be `workspace-write` or `worktree`."}
-
-    before_files = git_status_files(work_dir) if sandbox == "workspace-write" else None
-    prompt = build_implement_prompt(args, scope_files)
-    res = exec_codex(
-        prompt=prompt,
-        work_dir=work_dir,
-        sandbox=sandbox,
-        effort=str(args.get("effort") or "medium"),
-        session_id=args.get("session_id"),
-        model=args.get("model"),
-        timeout_sec=int(args.get("timeout_sec") or 160),
-    )
-
-    if before_files is not None:
-        after_files = git_status_files(work_dir)
-        if after_files is not None:
-            newly_touched = sorted(after_files - before_files)
-            all_dirty = sorted(after_files)
-            violations = [f for f in newly_touched if not is_in_scope(f, scope_files)]
-            res["changed_files"] = newly_touched if newly_touched else all_dirty
-            diff_stat = git_diff_stat(work_dir)
-            if diff_stat:
-                res["diff_stat"] = diff_stat
-            if violations:
-                res["scope_violations"] = violations
-    return res
-
-
-TOOL_SPECS = [
-    {
-        "name": "codex_review",
-        "description": (
-            "Read-only delegation to local OpenAI Codex for root-cause bug diagnosis, "
-            "adversarial code/diff review (P0/P1/P2), math/logic verification, or architecture stress-testing. "
-            "Physically locked to `read-only` sandbox."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "objective": {"type": "string", "description": "Concrete question, bug symptom, or review goal."},
-                "target_paths": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional list of relevant file or directory paths to inspect.",
-                },
-                "invariants": {"type": "string", "description": "Optional constraints, assumptions, or expected invariants."},
-                "cwd": {"type": "string", "description": "Working directory path when inspecting repo files."},
-                "effort": {"type": "string", "enum": ["low", "medium", "high"], "default": "medium"},
-                "session_id": {"type": "string", "description": "Optional session_id from a prior call to continue context."},
+TOOL_SPEC = {
+    "name": "codex",
+    "description": (
+        "Delegate a self-contained task to local OpenAI Codex (logic/math proof, quantitative analysis, "
+        "adversarial review, bug diagnosis, or Unified Diff generation). Defaults to safe `read-only` mode "
+        "(works outside Git repos). Pass `session_id` to continue a multi-turn thread."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "Self-contained task brief, constraints, and desired output format."},
+            "session_id": {"type": "string", "description": "Optional `session_id` from a prior call to resume context."},
+            "cwd": {"type": "string", "description": "Optional working directory path when inspecting repo files."},
+            "sandbox": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write", "worktree"],
+                "default": "read-only",
+                "description": "`read-only` (default; ask for Unified Diff when proposing code edits), `workspace-write`, or `worktree`.",
             },
-            "required": ["objective"],
+            "effort": {"type": "string", "enum": ["low", "medium", "high"], "default": "medium"},
         },
+        "required": ["prompt"],
     },
-    {
-        "name": "codex_implement",
-        "description": (
-            "Scoped code implementation delegation to local OpenAI Codex for non-trivial features, "
-            "backend/algorithm/script logic, module refactoring, or rigorous unit tests. "
-            "Enforces a mandatory `scope_files` allowlist and reports git diff + any out-of-scope edits."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "objective": {"type": "string", "description": "Single, well-bounded implementation objective."},
-                "cwd": {"type": "string", "description": "Absolute project root directory."},
-                "scope_files": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Non-empty allowlist of repo-relative files or directories Codex may modify/create.",
-                },
-                "acceptance_criteria": {
-                    "type": "string",
-                    "description": "Concrete verification standard (e.g. test command or expected behavior).",
-                },
-                "invariants": {"type": "string", "description": "Optional contracts or constraints that must not break."},
-                "sandbox": {
-                    "type": "string",
-                    "enum": ["workspace-write", "worktree"],
-                    "default": "workspace-write",
-                    "description": "`workspace-write` (default for serial tasks) or `worktree` (for parallel isolated tasks).",
-                },
-                "effort": {"type": "string", "enum": ["low", "medium", "high"], "default": "medium"},
-                "session_id": {"type": "string", "description": "Optional session_id to resume an implementation thread."},
-            },
-            "required": ["objective", "cwd", "scope_files", "acceptance_criteria"],
-        },
-    },
-]
+}
 
 
 def send(obj: Dict[str, Any]) -> None:
@@ -358,26 +170,18 @@ def main() -> None:
             send({"jsonrpc": "2.0", "id": req_id, "result": {
                 "protocolVersion": params.get("protocolVersion", "2025-03-26"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "agy-dispatch-codex", "version": "2.0.0"},
+                "serverInfo": {"name": "agy-dispatch-codex", "version": "1.0.0"},
             }})
         elif method == "ping":
             send({"jsonrpc": "2.0", "id": req_id, "result": {}})
         elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_SPECS}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": [TOOL_SPEC]}})
         elif method in ("resources/list", "prompts/list"):
             key = "resources" if method.startswith("resources") else "prompts"
             send({"jsonrpc": "2.0", "id": req_id, "result": {key: []}})
-        elif method == "tools/call":
-            name = params.get("name")
-            arguments = params.get("arguments") or {}
+        elif method == "tools/call" and params.get("name") == "codex":
             try:
-                if name == "codex_review":
-                    res = handle_review(arguments)
-                elif name == "codex_implement":
-                    res = handle_implement(arguments)
-                else:
-                    send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}})
-                    continue
+                res = run_codex(params.get("arguments") or {})
             except Exception as exc:  # noqa: BLE001
                 res = {"ok": False, "error": str(exc)}
             send({"jsonrpc": "2.0", "id": req_id, "result": {

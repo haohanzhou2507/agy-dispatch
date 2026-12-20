@@ -1,6 +1,6 @@
 # AGY Dispatch（`agy-dispatch`）
 
-在 Google Antigravity 中以 **Gemini** 为总控技术总监，按能力分工高频自动调度 **本机 OpenAI Codex（只读审稿 + 限定范围实现）** 与 **本机 Antigravity 内置 Claude** 的极简签派插件。
+在 Google Antigravity 中以 **Gemini** 为总控技术总监，按能力分工高频自动调度 **本机 OpenAI Codex** 与 **本机 Antigravity 内置 Claude** 的极简签派插件。
 
 - 默认工作目录：`~/Projects/agy-dispatch/`
 - 全局插件挂载清单：`~/.gemini/config/plugins.json`
@@ -10,11 +10,10 @@
 | 路径 | 用途 |
 | --- | --- |
 | `plugin.json` | Antigravity 插件清单（v2.0.0） |
-| `mcp_config.json` | 挂载宿主机 Codex MCP 服务（`agy-dispatch_codex`） |
-| `scripts/mcp_codex.py` | 零依赖 Stdio MCP 服务，提供 `codex_review`（物理只读）与 `codex_implement`（强制文件白名单 + 自动 `git diff` 越界告警、165s 超时回收） |
+| `mcp_config.json` | 挂载宿主机单工具 Codex MCP 服务（`agy-dispatch_codex`） |
+| `scripts/mcp_codex.py` | 零依赖极简透传 Stdio MCP 服务（单工具 `codex`：自动定位本机 CLI、支持 `read-only` / `workspace-write` / `worktree`、`session_id` 续接、165s 进程组超时回收） |
 | `scripts/ask_claude.py` | 调用本机 `ConversationService` 拉起 `claude-sonnet-5-5-high` / `claude-opus-5-5-high`、取回全文并自动归档 |
-| `rules/AGENTS.md` | 精简常驻规则：人机交互闸门 + 日常高频能力分工路由 |
-| `skills/multi-model-dispatch/SKILL.md` | 按需加载的派活工单、防锚定审计、越界恢复与多模型裁决 SOP |
+| `rules/AGENTS.md` | 精简常驻规则：人机交互闸门 + 三模型能力分工与高频派活规范 |
 | `AGENTS.md` | 本仓库自身的开发与极简维护约束 |
 
 ## 迁移到另一台电脑
@@ -25,9 +24,9 @@
 2. **拉取仓库**：
    ```bash
    mkdir -p ~/Projects
-   git clone git@github.com:haohanzhou2507/agy-dispatch.git ~/Projects/agy-dispatch
+   git clone https://github.com/haohanzhou2507/agy-dispatch.git ~/Projects/agy-dispatch
    ```
-3. **挂载到 Antigravity**：在 `~/.gemini/config/plugins.json` 中加入挂载项（将 `<你的用户名>` 或路径替换为实际 `$HOME/Projects` 绝对路径）：
+3. **挂载到 Antigravity**：在 `~/.gemini/config/plugins.json` 中加入挂载项（将 `<your-username>` 替换为实际用户名）：
    ```json
    {
      "entries": [

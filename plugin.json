@@ -2,7 +2,7 @@
   "name": "agy-dispatch",
   "displayName": "AGY Dispatch (Gemini × Codex × Claude)",
   "version": "2.0.0",
-  "description": "Autonomous capability-driven dispatch across Antigravity Gemini, guardrail-enforced local OpenAI Codex (review + scoped implement), and Antigravity Claude.",
+  "description": "Autonomous capability-driven dispatch across Antigravity Gemini, local OpenAI Codex, and Antigravity Claude.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "对比分析以下决策方案的利弊与风险",
